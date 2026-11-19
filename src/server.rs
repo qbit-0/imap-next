@@ -117,6 +117,16 @@ pub struct Server {
 }
 
 impl Server {
+    /// Changes the literal and command size limits, for example once the
+    /// client has authenticated: a server can keep them small before then.
+    /// `max_literal_size < max_command_size` must hold.
+    pub fn set_size_limits(&mut self, max_literal_size: u32, max_command_size: u32) {
+        self.options.max_literal_size = max_literal_size;
+        self.options.max_command_size = max_command_size;
+        self.receive_state
+            .set_max_message_size(Some(max_command_size));
+    }
+
     pub fn new(options: Options, greeting: Greeting<'static>) -> Self {
         let mut send_state =
             ServerSendState::new(GreetingCodec::default(), ResponseCodec::default());

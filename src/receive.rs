@@ -32,6 +32,11 @@ impl ReceiveState {
         }
     }
 
+    /// Changes the maximum message size for the bytes parsed from now on.
+    pub fn set_max_message_size(&mut self, max_message_size: Option<u32>) {
+        self.fragmentizer.set_max_message_size(max_message_size);
+    }
+
     pub fn enqueue_input(&mut self, bytes: &[u8]) {
         self.fragmentizer.enqueue_bytes(bytes);
     }
