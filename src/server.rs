@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::{
     handle::{Handle, HandleGenerator, HandleGeneratorGenerator, RawHandle},
-    receive::{ReceiveError, ReceiveEvent, ReceiveState},
+    receive::{decode_command, ReceiveError, ReceiveEvent, ReceiveState},
     server_send::{ServerSendEvent, ServerSendState},
     types::CommandAuthenticate,
     Interrupt, State,
@@ -222,7 +222,7 @@ impl Server {
         match &self.next_expected_message {
             NextExpectedMessage::Command(codec) => match self
                 .receive_state
-                .next::<CommandCodec>(codec)
+                .next_with::<CommandCodec>(|fragmentizer| decode_command(fragmentizer, codec))
             {
                 Ok(ReceiveEvent::DecodingSuccess(command)) => match command.body {
                     CommandBody::Authenticate {
