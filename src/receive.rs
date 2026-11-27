@@ -51,8 +51,8 @@ impl ReceiveState {
     /// This operation is dangerous because the next message might start in untrusted bytes.
     /// You should only use it if you can reasonably assume that you won't receive the remaining
     /// bytes of the message, e.g. the server rejected the literal of message.
-    pub fn discard_message(&mut self) -> Secret<Box<[u8]>> {
-        let discarded_bytes = Secret::new(self.fragmentizer.take_message_bytes().into());
+    pub fn discard_message(&mut self) -> Secret<Vec<u8>> {
+        let discarded_bytes = Secret::new(self.fragmentizer.take_message_bytes());
         self.fragmentizer.skip_message();
         discarded_bytes
     }
@@ -121,9 +121,11 @@ impl ReceiveState {
                             let result = match decode(&mut self.fragmentizer) {
                                 Ok(message) => Ok(ReceiveEvent::DecodingSuccess(message)),
                                 Err(failure) => {
-                                    // The refused bytes move into the error, not a copy.
+                                    // The refused bytes move into the error, not a copy, and
+                                    // stay a `Vec`: boxing them would shrink the buffer to fit,
+                                    // which may reallocate and copy it.
                                     let discarded_bytes =
-                                        Secret::new(self.fragmentizer.take_message_bytes().into());
+                                        Secret::new(self.fragmentizer.take_message_bytes());
                                     Err(Interrupt::Error(match failure {
                                         DecodeFailure::Decoding => {
                                             ReceiveError::DecodingFailure { discarded_bytes }
@@ -243,6 +245,13 @@ fn detach_append_message<'a>(
         LiteralOrLiteral8::Literal8(literal8) => literal8.data.as_ref(),
     };
     let range = range_within(message_bytes, data);
+    // The hand-over relies on imap-codec decoding a literal as a slice of the bytes it was given.
+    // Should it ever decode literals as owned data, `into_static` below would copy every APPEND
+    // message again without a word (MailSite #3145): fail loudly in debug builds and tests.
+    debug_assert!(
+        data.is_empty() || range.is_some(),
+        "imap-codec no longer decodes an APPEND literal as a slice of its input"
+    );
     let message = match (range.is_some(), message) {
         (false, message) => message.into_static(),
         (true, LiteralOrLiteral8::Literal(literal)) => {
@@ -274,14 +283,86 @@ fn range_within(whole: &[u8], part: &[u8]) -> Option<Range<usize>> {
     (end <= whole.len()).then_some(start..end)
 }
 
+#[cfg(test)]
+mod tests {
+    use imap_codec::{
+        fragmentizer::Fragmentizer,
+        imap_types::{command::CommandBody, extensions::binary::LiteralOrLiteral8},
+        CommandCodec,
+    };
+
+    use super::decode_command;
+
+    /// Feeds `wire` to a fragmentizer until its first message is complete.
+    fn complete_message(wire: &[u8]) -> Fragmentizer {
+        let mut fragmentizer = Fragmentizer::without_max_message_size();
+        fragmentizer.enqueue_bytes(wire);
+        while !fragmentizer.is_message_complete() {
+            fragmentizer.progress().expect("the message is in the input");
+        }
+        fragmentizer
+    }
+
+    fn message_data<'a>(body: &'a CommandBody<'_>) -> (&'a [u8], *const u8) {
+        let CommandBody::Append { message, .. } = body else {
+            panic!("not an APPEND: {body:?}");
+        };
+        let data = match message {
+            LiteralOrLiteral8::Literal(literal) => literal.data(),
+            LiteralOrLiteral8::Literal8(literal8) => literal8.data.as_ref(),
+        };
+        (data, data.as_ptr())
+    }
+
+    /// MailSite #3145: an APPEND's message stays in the buffer it was received in. If imap-codec
+    /// stopped decoding literals as slices of their input, the message would be copied again.
+    #[test]
+    fn append_message_is_handed_over_in_the_received_buffer() {
+        for wire in [
+            &b"A1 APPEND INBOX (\\Seen) {11}\r\nHello world\r\n"[..],
+            &b"A1 APPEND INBOX {11+}\r\nHello world\r\n"[..],
+            &b"A1 APPEND INBOX ~{11}\r\nHello\0world\r\n"[..],
+        ] {
+            let mut fragmentizer = complete_message(wire);
+            let buffer = fragmentizer.message_bytes().as_ptr();
+            let command = decode_command(&mut fragmentizer, &CommandCodec::default())
+                .unwrap_or_else(|_| panic!("decodes {:?}", String::from_utf8_lossy(wire)));
+            let (data, pointer) = message_data(&command.body);
+            assert_eq!(data.len(), 11);
+            assert_eq!(&data[..5], b"Hello");
+            assert_eq!(pointer, buffer, "the message was copied out of its buffer");
+            assert!(fragmentizer.message_bytes().is_empty());
+        }
+    }
+
+    /// An empty literal has no bytes to hand over, and decodes as an empty message.
+    #[test]
+    fn empty_append_message_decodes() {
+        let mut fragmentizer = complete_message(b"A1 APPEND INBOX {0}\r\n\r\n");
+        let command = decode_command(&mut fragmentizer, &CommandCodec::default())
+            .unwrap_or_else(|_| panic!("decodes"));
+        assert!(message_data(&command.body).0.is_empty());
+    }
+
+    /// Other commands decode as before, literals copied.
+    #[test]
+    fn other_commands_decode_as_before() {
+        let mut fragmentizer = complete_message(b"A1 LOGIN {4}\r\nuser pass\r\n");
+        let command = decode_command(&mut fragmentizer, &CommandCodec::default())
+            .unwrap_or_else(|_| panic!("decodes"));
+        assert!(matches!(command.body, CommandBody::Login { .. }));
+        assert_eq!(fragmentizer.message_bytes(), b"A1 LOGIN {4}\r\nuser pass\r\n");
+    }
+}
+
 pub enum ReceiveEvent<C: Decoder> {
     DecodingSuccess(C::Message<'static>),
     LiteralAnnouncement { mode: LiteralMode, length: u32 },
 }
 
 pub enum ReceiveError {
-    DecodingFailure { discarded_bytes: Secret<Box<[u8]>> },
-    ExpectedCrlfGotLf { discarded_bytes: Secret<Box<[u8]>> },
-    MessageIsPoisoned { discarded_bytes: Secret<Box<[u8]>> },
-    MessageTooLong { discarded_bytes: Secret<Box<[u8]>> },
+    DecodingFailure { discarded_bytes: Secret<Vec<u8>> },
+    ExpectedCrlfGotLf { discarded_bytes: Secret<Vec<u8>> },
+    MessageIsPoisoned { discarded_bytes: Secret<Vec<u8>> },
+    MessageTooLong { discarded_bytes: Secret<Vec<u8>> },
 }

@@ -373,11 +373,11 @@ pub enum Event {
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("Expected `\\r\\n`, got `\\n`")]
-    ExpectedCrlfGotLf { discarded_bytes: Secret<Box<[u8]>> },
+    ExpectedCrlfGotLf { discarded_bytes: Secret<Vec<u8>> },
     #[error("Received malformed message")]
-    MalformedMessage { discarded_bytes: Secret<Box<[u8]>> },
+    MalformedMessage { discarded_bytes: Secret<Vec<u8>> },
     #[error("Response is too long")]
-    ResponseTooLong { discarded_bytes: Secret<Box<[u8]>> },
+    ResponseTooLong { discarded_bytes: Secret<Vec<u8>> },
 }
 
 #[derive(Clone, Debug)]

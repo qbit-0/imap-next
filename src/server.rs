@@ -544,13 +544,13 @@ pub enum Event {
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("Expected `\\r\\n`, got `\\n`")]
-    ExpectedCrlfGotLf { discarded_bytes: Secret<Box<[u8]>> },
+    ExpectedCrlfGotLf { discarded_bytes: Secret<Vec<u8>> },
     #[error("Received malformed message")]
-    MalformedMessage { discarded_bytes: Secret<Box<[u8]>> },
+    MalformedMessage { discarded_bytes: Secret<Vec<u8>> },
     #[error("Literal was rejected because it was too long")]
-    LiteralTooLong { discarded_bytes: Secret<Box<[u8]>> },
+    LiteralTooLong { discarded_bytes: Secret<Vec<u8>> },
     #[error("Command is too long")]
-    CommandTooLong { discarded_bytes: Secret<Box<[u8]>> },
+    CommandTooLong { discarded_bytes: Secret<Vec<u8>> },
 }
 
 #[derive(Clone, Debug)]
